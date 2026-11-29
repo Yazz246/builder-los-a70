@@ -61,11 +61,9 @@ jobs:
           EOF
           rm -rf ~/lineage/developers
           rm -rf ~/lineage/docs
-          rm -rf ~/lineage/cts
           rm -rf ~/lineage/prebuilts/remoteexecution-client
           rm -rf ~/lineage/prebuilts/gradle-plugin
           rm -rf ~/lineage/prebuilts/maven_repo
-          rm -rf ~/lineage/prebuilts/ndk
           rm -rf ~/lineage/prebuilts/*/darwin-x86
           rm -rf ~/lineage/prebuilts/*/*/darwin-x86
           rm -rf ~/lineage/prebuilts/android-emulator
