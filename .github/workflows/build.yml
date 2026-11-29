@@ -46,7 +46,7 @@ jobs:
           git clone --depth=1 https://github.com/Yazz246/android_device_itel_A665L -b main device/itel/A665L
           git clone --depth=1 https://github.com/Yazz246/android_vendor_itel_A665L -b main vendor/itel/A665L
 
-      - name: 5. Hapus .repo, Hemat Storage & Pindah Swap ke /mnt
+      - name: 5. Hapus .repo, Hemat Storage & Buat Swap 12GB
         run: |
           cd ~/lineage
           python3 .repo/repo/repo manifest -o - -r > /tmp/saved_manifest.xml
@@ -76,19 +76,10 @@ jobs:
           sudo rm -rf /var/lib/apt/lists/* /var/cache/* /usr/share/doc/* /usr/share/man/*
           sudo rm -rf /usr/share/swift /usr/share/miniconda /usr/local/share/powershell /usr/local/share/chromium /usr/local/google-cloud-sdk /usr/local/aws* /usr/local/julia*
           sudo sysctl vm.swappiness=10
-          MNT_AVAIL_GB=$(df -BG --output=avail /mnt | tail -n 1 | tr -dc '0-9')
-          SWAP_GB=$(( MNT_AVAIL_GB > 2 ? MNT_AVAIL_GB - 1 : 0 ))
-          if [ "$SWAP_GB" -ge 4 ]; then
-            sudo fallocate -l "${SWAP_GB}G" /mnt/swapfile
-            sudo chmod 600 /mnt/swapfile
-            sudo mkswap /mnt/swapfile
-            sudo swapon /mnt/swapfile
-          else
-            sudo fallocate -l 10G /swapfile
-            sudo chmod 600 /swapfile
-            sudo mkswap /swapfile
-            sudo swapon /swapfile
-          fi
+          sudo fallocate -l 12G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
           df -h
           free -h
 
