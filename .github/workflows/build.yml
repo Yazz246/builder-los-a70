@@ -108,9 +108,25 @@ jobs:
           echo "--- build/envsetup.sh present? ---"
           test -f build/envsetup.sh || { echo "FAIL: build/envsetup.sh missing after sync"; exit 1; }
 
-      - name: Free .repo and prepare split /cache/out
+      - name: Save build-manifest, free .repo, and prepare split /cache/out
         working-directory: ${{ github.workspace }}
         run: |
+          (cd lineage && python3 .repo/repo/repo manifest -o - -r | grep -Ev "proprietary_" > /tmp/build-manifest.xml) || echo "<manifest/>" > /tmp/build-manifest.xml
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          import re
+
+          bp = Path("lineage/vendor/lineage/build/soong/Android.bp")
+          if bp.exists():
+              txt = bp.read_text()
+              new_txt, count = re.subn(
+                  r'cmd:\s*"python3 \.repo/repo/repo manifest[^"]*"',
+                  'cmd: "cat /tmp/build-manifest.xml > $(out)"',
+                  txt,
+              )
+              bp.write_text(new_txt)
+              print(f"Patched build-manifest in {bp} (replacements: {count})")
+          PYEOF
           rm -f lineage/.repo
           rm -rf /cache/.repo /cache/out soong_intermediates
           mkdir -p /cache/out/soong "${{ github.workspace }}/soong_intermediates"
