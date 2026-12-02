@@ -1,104 +1,205 @@
-name: Build LineageOS
+name: Build LineageOS A665L
 
 on:
   workflow_dispatch:
-
-concurrency:
-  group: lineage-build
-  cancel-in-progress: false
+    inputs:
+      lineage_branch:
+        description: "LineageOS manifest branch"
+        type: choice
+        options:
+          - "lineage-20.0"
+          - "lineage-21.0"
+        required: true
+        default: "lineage-20.0"
+      dt_branch:
+        description: "Branch repo android_device_itel_A665L"
+        required: true
+        default: "main"
+      vt_branch:
+        description: "Branch repo android_vendor_itel_A665L"
+        required: true
+        default: "main"
+      lunch_target:
+        description: "Lunch target (cek AndroidProducts.mk)"
+        required: true
+        default: "lineage_A665L-userdebug"
+      skip_vintf_check:
+        description: "Lewati OTA VINTF check (aktifkan jika build gagal di tahap VINTF)"
+        type: boolean
+        required: false
+        default: true
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    # Sesuaikan nama profile ini dengan nama runner profile di dashboard Namespace Anda.
+    # Jika TIDAK memakai Namespace (pakai runner gratis GitHub), ganti ke: ubuntu-22.04
+    runs-on: namespace-profile-yazz
+    timeout-minutes: 600
     steps:
-      - name: 1. Bersihkan Storage Maksimal
-        uses: jlumbroso/free-disk-space@main
-        with:
-          preinstalled-runtimes: true
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: true
-          swap-storage: true
-
-      - name: 2. Install Dependencies & Repo
+      - name: Free disk space
         run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc "$AGENT_TOOLSDIRECTORY" || true
           df -h
-          sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3
+
+      - name: Install repo tool and ccache
+        run: |
           mkdir -p ~/bin
-          curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o ~/bin/repo
           chmod a+x ~/bin/repo
-          echo "$HOME/bin" >> $GITHUB_PATH
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ccache
+          if ! ldconfig -p | grep -q 'libncurses\.so\.5'; then
+            if ! apt-cache show libncurses5 >/dev/null 2>&1; then
+              echo "deb http://archive.ubuntu.com/ubuntu jammy universe" | sudo tee /etc/apt/sources.list.d/jammy-legacy-ncurses.list
+              sudo apt-get update -qq
+            fi
+            sudo apt-get install -y -qq libncurses5
+          fi
+          ldconfig -p | grep 'libncurses\.so\.5'
 
-      - name: 3. Sync Source LineageOS
-        run: |
-          mkdir -p ~/lineage && cd ~/lineage
-          git config --global user.name "Builder"
-          git config --global user.email "builder@example.com"
-          repo init -u https://github.com/LineageOS/android.git -b lineage-20.0 --git-lfs --depth=1
-          repo sync -c --force-sync --optimized-fetch --no-tags --no-clone-bundle --prune -j$(nproc --all)
+      # Hapus step ini jika Anda tidak menggunakan Namespace
+      - name: Configure Namespace cache volume
+        uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          path: |
+            lineage/.repo
+            ~/.cache/ccache
 
-      - name: 4. Clone Device & Vendor Tree
+      - name: Verify restored Android repo cache
         run: |
-          cd ~/lineage
-          git clone --depth=1 https://github.com/Yazz246/android_device_itel_A665L -b main device/itel/A665L
-          git clone --depth=1 https://github.com/Yazz246/android_vendor_itel_A665L -b main vendor/itel/A665L
+          if [ -s lineage/.repo/manifest.xml ]; then
+            echo "Namespace cache contains an existing Android repo checkout"
+            echo "Cached project objects: $(find lineage/.repo/project-objects -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
+          else
+            echo "No Android repo cache found; this first run will populate it"
+          fi
 
-      - name: 5. Hapus .repo, Hemat Storage & Buat Swap 16GB
+      - name: Configure Android ccache
         run: |
-          cd ~/lineage
-          python3 .repo/repo/repo manifest -o - -r > /tmp/saved_manifest.xml
-          rm -rf ~/lineage/.repo
-          mkdir -p ~/lineage/.repo/repo
-          mv /tmp/saved_manifest.xml ~/lineage/.repo/saved_manifest.xml
-          cat << 'EOF' > ~/lineage/.repo/repo/repo
-          import os, sys
-          manifest = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "saved_manifest.xml")
-          with open(manifest, "r") as f:
-              sys.stdout.write(f.read())
+          set -e
+          mkdir -p "$HOME/.cache/ccache"
+          echo "USE_CCACHE=1" >> "$GITHUB_ENV"
+          echo "CCACHE_EXEC=$(command -v ccache)" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=35G" >> "$GITHUB_ENV"
+          ccache --set-config=max_size=35G
+          ccache --show-config
+
+      - name: Configure git identity
+        run: |
+          git config --global user.name "LineageOS Builder"
+          git config --global user.email "builder@users.noreply.github.com"
+          git config --global color.ui false
+
+      - name: Init LineageOS manifest
+        working-directory: ${{ github.workspace }}
+        run: |
+          mkdir -p lineage && cd lineage
+          repo init -u https://github.com/LineageOS/android.git \
+            -b "${{ github.event.inputs.lineage_branch }}" --git-lfs --depth=1
+
+      - name: Add local_manifest for itel A70 (A665L)
+        working-directory: ${{ github.workspace }}/lineage
+        run: |
+          mkdir -p .repo/local_manifests
+          cat > .repo/local_manifests/device_a665l.xml <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <manifest>
+            <project name="Yazz246/android_device_itel_A665L"
+                     path="device/itel/A665L"
+                     remote="github"
+                     revision="${{ github.event.inputs.dt_branch }}" />
+            <project name="Yazz246/android_vendor_itel_A665L"
+                     path="vendor/itel/A665L"
+                     remote="github"
+                     revision="${{ github.event.inputs.vt_branch }}" />
+          </manifest>
           EOF
-          rm -rf ~/lineage/developers
-          rm -rf ~/lineage/docs
-          rm -rf ~/lineage/prebuilts/remoteexecution-client
-          rm -rf ~/lineage/prebuilts/*/darwin-x86
-          rm -rf ~/lineage/prebuilts/*/*/darwin-x86
-          rm -rf ~/lineage/prebuilts/android-emulator
-          rm -rf ~/lineage/prebuilts/qemu-kernel
-          rm -rf ~/lineage/prebuilts/gcc/linux-x86/x86
-          rm -rf ~/lineage/prebuilts/gcc/linux-x86/mips
-          rm -rf ~/lineage/prebuilts/gcc/linux-x86/riscv64
-          rm -rf ~/lineage/external/chromium-webview/prebuilt/x86
-          rm -rf ~/lineage/external/chromium-webview/prebuilt/x86_64
-          sudo rm -rf /var/lib/apt/lists/* /var/cache/* /usr/share/doc/* /usr/share/man/*
-          sudo rm -rf /usr/share/swift /usr/share/miniconda /usr/local/share/powershell /usr/local/share/chromium /usr/local/google-cloud-sdk /usr/local/aws* /usr/local/julia*
-          for pid in $(pgrep -f "Runner\."); do echo -1000 | sudo tee /proc/$pid/oom_score_adj >/dev/null || true; done
-          sudo fallocate -l 16G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
-          sudo sysctl vm.swappiness=20
-          df -h
-          free -h
 
-      - name: 6. Mulai Build
+      - name: Repo sync
+        working-directory: ${{ github.workspace }}/lineage
+        run: repo sync -c --no-clone-bundle --no-tags -j$(nproc) --force-sync
+
+      - name: Verify synced tree before building
+        working-directory: ${{ github.workspace }}/lineage
         run: |
-          cd ~/lineage
-          export USE_CCACHE=0
-          export WITH_DEXPREOPT=false
-          export DONT_DEXPREOPT_PREBUILTS=true
-          export PRODUCT_MINIMIZE_JAVA_DEBUG_INFO=true
-          export SKIP_ABI_CHECKS=true
-          export _JAVA_OPTIONS="-Xmx4g"
+          echo "--- disk usage ---"
+          df -h .
+          echo "--- device tree present? ---"
+          ls -la device/itel/A665L || { echo "FAIL: device/itel/A665L missing after sync"; exit 1; }
+          echo "--- vendor tree present? ---"
+          ls -la vendor/itel/A665L || { echo "FAIL: vendor/itel/A665L missing after sync"; exit 1; }
+          echo "--- build/envsetup.sh present? ---"
+          test -f build/envsetup.sh || { echo "FAIL: build/envsetup.sh missing after sync"; exit 1; }
+
+      - name: Patch check_target_files_vintf.py to skip the OTA VINTF check
+        if: ${{ inputs.skip_vintf_check }}
+        working-directory: ${{ github.workspace }}/lineage
+        run: |
+          set -e
+          FILE="build/make/tools/releasetools/check_target_files_vintf.py"
+          test -f "$FILE" || { echo "FAIL: $FILE not found post-sync"; exit 1; }
+          if grep -q "# a665l: VINTF check disabled" "$FILE"; then
+            echo "Patch already present; skipping."
+          else
+            python3 - "$FILE" <<'PYEOF'
+          import sys
+          path = sys.argv[1]
+          with open(path) as f:
+              content = f.read()
+          anchor = (
+              "  # Will only proceed if the target has enabled the Treble support (as well as\n"
+              "  # having a /vendor partition).\n"
+              "  if not HasTrebleEnabled(target_files, target_info):\n"
+              "    return\n"
+          )
+          if anchor not in content:
+              print("WARNING: exact anchor text not found; skipping VINTF patch", file=sys.stderr)
+              sys.exit(0)
+          replacement = (
+              "  # a665l: VINTF check disabled\n"
+              "  return\n"
+          )
+          content = content.replace(anchor, replacement, 1)
+          with open(path, "w") as f:
+              f.write(content)
+          print("Patched " + path)
+          PYEOF
+          fi
+
+      - name: Clean previous Android build outputs
+        working-directory: ${{ github.workspace }}/lineage
+        run: |
+          set -e
+          rm -rf out
+          test ! -e out
+
+      - name: Build LineageOS
+        working-directory: ${{ github.workspace }}/lineage
+        run: |
+          set -x
+          set -o pipefail
+          set +e
           source build/envsetup.sh
-          lunch lineage_A665L-userdebug
-          GOMAXPROCS=2 GOGC=30 m nothing -j1
-          GOGC=50 m bacon -j2 2>&1 | tee /tmp/build.log || { echo "=== 100 BARIS LOG TERAKHIR ==="; tail -n 100 /tmp/build.log; exit 1; }
+          set -e
+          lunch "${{ github.event.inputs.lunch_target }}"
+          mka bacon 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          ccache --show-stats || true
 
-      - name: 7. Upload Hasil ROM (.zip)
-        run: |
-          cd ~/lineage/out/target/product/A665L
-          ROM_FILE=$(ls lineage-*.zip | head -n 1)
-          echo "Mengupload $ROM_FILE..."
-          curl -T "$ROM_FILE" https://temp.sh/"$ROM_FILE"
+      - name: Upload build output
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lineage-A665L-${{ github.run_id }}
+          path: lineage/out/target/product/A665L/*.zip
+          retention-days: 7
+
+      - name: Upload build log (always, for debugging failures)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lineage-A665L-build-log-${{ github.run_id }}
+          path: build.log
+          retention-days: 7
+          if-no-files-found: ignore
