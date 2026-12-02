@@ -36,8 +36,9 @@ jobs:
     steps:
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc "$AGENT_TOOLSDIRECTORY" || true
-          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/az /opt/microsoft || true
+          sudo apt-get clean || true
+          df -h / /cache
 
       - name: Install repo tool and dependencies
         run: |
@@ -53,6 +54,7 @@ jobs:
             fi
             sudo apt-get install -y -qq libncurses5
           fi
+          sudo apt-get clean
           ldconfig -p | grep 'libncurses\.so\.5'
 
       - name: Configure git identity
@@ -61,10 +63,14 @@ jobs:
           git config --global user.email "builder@users.noreply.github.com"
           git config --global color.ui false
 
-      - name: Init LineageOS manifest
+      - name: Init LineageOS manifest (store .repo on /cache)
         working-directory: ${{ github.workspace }}
         run: |
-          mkdir -p lineage && cd lineage
+          sudo mkdir -p /cache/.repo
+          sudo chown -R $(whoami):$(whoami) /cache/.repo
+          mkdir -p lineage
+          ln -s /cache/.repo lineage/.repo
+          cd lineage
           repo init -u https://github.com/LineageOS/android.git \
             -b "${{ github.event.inputs.lineage_branch }}" --git-lfs --depth=1
 
@@ -94,7 +100,7 @@ jobs:
         working-directory: ${{ github.workspace }}/lineage
         run: |
           echo "--- disk usage ---"
-          df -h .
+          df -h / /cache
           echo "--- device tree present? ---"
           ls -la device/itel/A665L || { echo "FAIL: device/itel/A665L missing after sync"; exit 1; }
           echo "--- vendor tree present? ---"
@@ -102,12 +108,13 @@ jobs:
           echo "--- build/envsetup.sh present? ---"
           test -f build/envsetup.sh || { echo "FAIL: build/envsetup.sh missing after sync"; exit 1; }
 
-      - name: Free space and prepare /cache/out
-        working-directory: ${{ github.workspace }}/lineage
+      - name: Free .repo and prepare split /cache/out
+        working-directory: ${{ github.workspace }}
         run: |
-          rm -rf .repo
-          sudo mkdir -p /cache/out
-          sudo chown -R $(whoami):$(whoami) /cache/out
+          rm -f lineage/.repo
+          rm -rf /cache/.repo /cache/out soong_intermediates
+          mkdir -p /cache/out/soong "${{ github.workspace }}/soong_intermediates"
+          ln -s "${{ github.workspace }}/soong_intermediates" /cache/out/soong/.intermediates
           df -h / /cache
 
       - name: Patch check_target_files_vintf.py to skip the OTA VINTF check
@@ -144,12 +151,6 @@ jobs:
           print("Patched " + path)
           PYEOF
           fi
-
-      - name: Clean previous Android build outputs
-        working-directory: ${{ github.workspace }}/lineage
-        run: |
-          set -e
-          rm -rf out /cache/out/*
 
       - name: Build LineageOS
         working-directory: ${{ github.workspace }}/lineage
